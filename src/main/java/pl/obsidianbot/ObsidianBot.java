@@ -64,6 +64,7 @@ public class ObsidianBot {
             msg(mc, "§aNagrywanie trasy: przejdz z HOME do srodka portalu, potem otworz menu (K) i zakoncz.");
         } else {
             recording = false;
+            recBuf.add(new double[]{mc.player.getX(), mc.player.getY(), mc.player.getZ()});
             cfg.route = recBuf;
             cfg.save();
             msg(mc, "§aTrasa zapisana (" + cfg.route.size() + " punktow).");
@@ -135,16 +136,29 @@ public class ObsidianBot {
             case DEPOSIT -> deposit(mc, p);
             case WALK_TO_PORTAL -> {
                 if (inNether(mc)) { arrival = p.getBlockPos(); enter(State.MINE_FRAME); break; }
+                if (inPortal(mc, p)) { releaseKeys(mc); enter(State.WAIT_NETHER); break; }
                 if (routeIdx >= cfg.route.size()) { releaseKeys(mc); enter(State.WAIT_NETHER); break; }
                 double[] w = cfg.route.get(routeIdx);
                 Vec3d t = new Vec3d(w[0], w[1], w[2]);
-                if (Math.hypot(p.getX() - t.x, p.getZ() - t.z) < 0.6 && Math.abs(p.getY() - t.y) < 1.5) { routeIdx++; break; }
+                double dh = Math.hypot(p.getX() - t.x, p.getZ() - t.z);
+                boolean passed = false;
+                if (routeIdx + 1 < cfg.route.size()) {
+                    double[] n = cfg.route.get(routeIdx + 1);
+                    passed = dh < 2.5 && Math.hypot(p.getX() - n[0], p.getZ() - n[2]) < Math.hypot(t.x - n[0], t.z - n[2]);
+                }
+                if ((dh < 0.9 && Math.abs(p.getY() - t.y) < 1.5) || passed) { routeIdx++; break; }
                 if (timer > 3000) { stop(mc, "Trasa trwa za dlugo - zatrzymano."); break; }
                 walkTo(mc, t, false);
             }
             case WAIT_NETHER -> {
-                releaseKeys(mc);
                 if (inNether(mc)) { arrival = p.getBlockPos(); enter(State.MINE_FRAME); break; }
+                if (inPortal(mc, p)) {
+                    releaseKeys(mc);                       // stoimy w portalu i czekamy na teleport
+                } else {
+                    BlockPos pb = nearestPortal(mc, p);    // nie stoimy w portalu -> wejdz do najblizszego
+                    if (pb != null) walkTo(mc, Vec3d.ofBottomCenter(pb), false);
+                    else releaseKeys(mc);
+                }
                 if (timer > 600) stop(mc, "Portal nie przeniosl do Netheru - sprawdz trase.");
             }
             case MINE_FRAME -> mineFrame(mc, p);
@@ -264,6 +278,24 @@ public class ObsidianBot {
         enter(State.WALK_TO_PORTAL);
     }
 
+    private boolean inPortal(MinecraftClient mc, ClientPlayerEntity p) {
+        BlockPos f = p.getBlockPos();
+        return mc.world.getBlockState(f).isOf(net.minecraft.block.Blocks.NETHER_PORTAL)
+            || mc.world.getBlockState(f.up()).isOf(net.minecraft.block.Blocks.NETHER_PORTAL);
+    }
+
+    private BlockPos nearestPortal(MinecraftClient mc, ClientPlayerEntity p) {
+        BlockPos base = p.getBlockPos();
+        BlockPos best = null; double bd = 1e9;
+        for (int dx = -7; dx <= 7; dx++) for (int dy = -2; dy <= 3; dy++) for (int dz = -7; dz <= 7; dz++) {
+            BlockPos b = base.add(dx, dy, dz);
+            if (!mc.world.getBlockState(b).isOf(net.minecraft.block.Blocks.NETHER_PORTAL)) continue;
+            double d = Math.hypot(b.getX() + 0.5 - p.getX(), b.getZ() + 0.5 - p.getZ()) + Math.abs(b.getY() - base.getY()) * 0.5;
+            if (d < bd) { bd = d; best = b; }
+        }
+        return best;
+    }
+
     // ================= ruch =================
     private void walkTo(MinecraftClient mc, Vec3d t, boolean safe) {
         ClientPlayerEntity p = mc.player;
@@ -273,7 +305,7 @@ public class ObsidianBot {
         p.setPitch(0f);
         boolean ok = !safe || groundAhead(mc, p);
         mc.options.forwardKey.setPressed(ok);
-        mc.options.sprintKey.setPressed(ok && !safe);
+        mc.options.sprintKey.setPressed(false);
         mc.options.jumpKey.setPressed(ok && p.isOnGround() && (p.horizontalCollision || t.y > p.getY() + 0.6));
     }
 
